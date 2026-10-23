@@ -31,6 +31,15 @@ stayawhilebookings.sh: stayawhile.nw
 	${NOTANGLE.sh}
 	chmod +x $@
 
+# The wheel ships every src/**/*.sh, so any other .sh here would ship too.
+.PHONY: check-scripts
+check-scripts:
+	@stray="$(filter-out $(filter %.sh,${MODULES} ${EXTRAS}),$(wildcard *.sh))"; \
+	if [ -n "$$stray" ]; then \
+	  echo "Not built here but would ship in the wheel: $$stray" >&2; \
+	  exit 1; \
+	fi
+
 .PHONY: clean
 clean:
 	${RM} -R ${MODULES} __pycache__

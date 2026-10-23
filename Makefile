@@ -19,6 +19,7 @@ publish: publish-pypi publish-github
 .PHONY: publish-pypi publish-github
 
 publish-pypi:
+	${MAKE} -C src/kthutils all check-scripts
 	poetry build
 	poetry publish
 
