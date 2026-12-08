@@ -5204,8 +5204,17 @@ non-zero at the end, which makes cron mail us the error messages.
 <<[[stayawhilebookings.sh]]>>=
 STATUS=0
 sync_bookings "prgi${AC_YEAR}" Prgi \
-  '^Redovisning( [(]?(lab.*|spec|granskning|[Pp]-uppgift)[)]?)?$' \
+  '<<prgi sync regex>>' \
   || STATUS=1
 sync_bookings "tilkry${YEAR}" DD2520 '^LAB1 presentations$' || STATUS=1
 exit ${STATUS}
+@
+
+On the prgi courses we usually take presentations for the lab, specification 
+and review, and the project.
+So those are the only ones we want to look for to avoid accidents.
+However, we add a [[.*]] at the end of the regex to allow for combinations of 
+these (e.g. [[spec/p-uppgift]]).
+<<prgi sync regex>>=
+^Redovisning( [(]?(lab.*|spec|granskning|[Pp]-uppgift).*[)]?)?$
 @
