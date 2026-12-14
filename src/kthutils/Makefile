@@ -1,3 +1,4 @@
+MODULES+=	__init__.py
 MODULES+=	cli.py
 MODULES+=	credentials.py
 MODULES+=	ug.py
@@ -13,7 +14,7 @@ EXTRAS+=	stayawhilebookings.sh
 .PHONY: all
 all: ${MODULES} ${EXTRAS}
 
-credentials.py: cli.nw
+__init__.py credentials.py: cli.nw
 	${NOTANGLE.py}
 
 funka-extra-time.sh: participants.nw

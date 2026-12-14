@@ -71,6 +71,8 @@ import pathlib
 import types
 import pytest
 import typer.testing
+import typerconf
+import kthutils.cli
 import kthutils.onedrive
 
 runner = typer.testing.CliRunner()
@@ -344,21 +346,36 @@ The one case where we still need external configuration is a bare
 server-relative personal OneDrive path. That path does not identify its host
 by itself, so we keep the existing base URL lookup for [[/personal/...]]
 inputs.
+The base URL is a setting of [[typerconf]], the variable [[ONEDRIVE_BASE_URL]]
+or else the config.
+Its type, [[url_without_slash]], drops a trailing slash, since the paths are joined to it with one,
+so that [[kthutils config onedrive.base_url -s]] stores the URL in the form
+the code uses; it must give back what it was given (typerconf checks that
+a type is idempotent), which stripping does.
+There is no default, as before: without one the error says how to set it.
 <<functions>>=
+def url_without_slash(value) -> str | None:
+  """Return the URL `value` without a trailing slash, or None for blank
+  text. Raises `ValueError` for a value that is not text."""
+  if not isinstance(value, str):
+    raise ValueError(f"must be a URL, not {value!r}")
+  return value.strip().rstrip("/") or None
+
+
+BASE_URL_SETTING = typerconf.setting(
+  CONFIG_BASE_URL, env="ONEDRIVE_BASE_URL", type=url_without_slash,
+  help="base URL of the personal OneDrive, e.g. https://kth-my.sharepoint.com")
+
+
 def get_base_url():
   """Return the configured OneDrive base URL."""
-  try:
-    return os.environ["ONEDRIVE_BASE_URL"].rstrip("/")
-  except KeyError:
-    pass
-
-  try:
-    return typerconf.get(CONFIG_BASE_URL).rstrip("/")
-  except KeyError:
+  url = BASE_URL_SETTING.get()
+  if url is None:
     raise ValueError(
          "missing OneDrive base URL; set ONEDRIVE_BASE_URL or run "
          "kthutils config onedrive.base_url --set "
          "https://kth-my.sharepoint.com")
+  return url
 @
 
 <<constants>>=
@@ -578,27 +595,26 @@ def test_parse_encoded_personal_path_decodes_once():
 
 These configuration tests stay small, but they keep the user-facing error
 message and the base-url precedence stable.
+They run on the test's own config file ([[isolated_typerconf]] in
+[[tests/conftest.py]]), which the command writes as a user would.
 <<base-url tests>>=
-def test_get_base_url_from_config(monkeypatch):
-  monkeypatch.delenv("ONEDRIVE_BASE_URL", raising=False)
-
-  def fake_get(key):
-    assert key == kthutils.onedrive.CONFIG_BASE_URL
-    return "https://example.sharepoint.com/"
-
-  monkeypatch.setattr(kthutils.onedrive.typerconf, "get", fake_get)
+def test_get_base_url_from_config(monkeypatch, isolated_typerconf):
+  result = runner.invoke(kthutils.cli.cli, [
+    "config", kthutils.onedrive.CONFIG_BASE_URL,
+    "-s", " https://example.sharepoint.com/ "])
+  assert result.exit_code == 0, result.output
+  assert '"https://example.sharepoint.com"' in isolated_typerconf.read_text()
   assert (kthutils.onedrive.get_base_url()
           == "https://example.sharepoint.com")
+  monkeypatch.setenv("ONEDRIVE_BASE_URL", "https://env.sharepoint.com/")
+  assert kthutils.onedrive.get_base_url() == "https://env.sharepoint.com"
 
 
-def test_get_base_url_requires_configuration(monkeypatch):
-  monkeypatch.delenv("ONEDRIVE_BASE_URL", raising=False)
-
-  def fake_get(_):
-    raise KeyError()
-
-  monkeypatch.setattr(kthutils.onedrive.typerconf, "get", fake_get)
+def test_get_base_url_requires_configuration():
   with pytest.raises(ValueError, match="OneDrive base URL"):
+    kthutils.onedrive.get_base_url()
+  typerconf.set(kthutils.onedrive.CONFIG_BASE_URL, ["not", "a", "URL"])
+  with pytest.raises(typerconf.SettingError, match="must be a URL"):
     kthutils.onedrive.get_base_url()
 @
 

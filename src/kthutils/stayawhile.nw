@@ -68,11 +68,15 @@ import json
 import pytest
 import re
 import types
+import keyring
+import keyring.backends.fail
 import typer.testing
+import typerconf
 import weblogin
+import kthutils.cli
 import kthutils.stayawhile
 
-runner = typer.testing.CliRunner(mix_stderr=False)
+runner = typer.testing.CliRunner()
 
 <<test helpers>>
 <<test functions>>
@@ -95,28 +99,42 @@ CONFIG_BASE_URL = "stayawhile.base_url"
 @
 
 The API key should still be easy to supply both interactively and in scripts.
-We first check the environment variable [[STAYAWHILE_API_KEY]].
-If it is absent, we fall back to [[typerconf]].
+It is a setting of [[typerconf]]: the environment variable 
+[[STAYAWHILE_API_KEY]] if it is set, otherwise the config.
+The key is a secret, so [[kthutils config stayawhile.api_key -s]] keeps it in 
+the system's keyring and the config holds only a mark that points there; a 
+key stored in the config by an earlier version is still read.
+A key that cannot be read, from a locked keyring say, makes [[get_api_key]] 
+raise [[SettingError]], a [[ValueError]].
+[[find_api_key]], with which the session decides whether it has a key at 
+all, goes on without one, as before, but warns once with the reason, so 
+that a login that ignores the key the user set is explained.
 <<helper functions>>=
+API_KEY_SETTING = typerconf.setting(
+  CONFIG_API_KEY, env="STAYAWHILE_API_KEY", secret=True,
+  help="API key of Stay A While; kept in the system's keyring")
+
+
 def get_api_key():
   """Return the configured Stay A While API key."""
-  try:
-    return os.environ["STAYAWHILE_API_KEY"]
-  except KeyError:
-    pass
-
-  try:
-    return typerconf.get(CONFIG_API_KEY)
-  except KeyError:
+  key = API_KEY_SETTING.get()
+  if key is None:
     raise ValueError(
          "missing Stay A While API key; set STAYAWHILE_API_KEY or run "
          "kthutils config stayawhile.api_key --set <your-api-key>")
+  return key
 
 
 def find_api_key():
-  """Return the configured Stay A While API key, when available."""
+  """Return the configured Stay A While API key, when available.
+
+  A key that cannot be read, from a locked keyring say, is logged as a
+  warning, once, and counts as none."""
   try:
     return get_api_key()
+  except typerconf.SettingError as err:
+    typerconf.warn_once(f"{err}; going on without the API key")
+    return None
   except ValueError:
     return None
 <<imports>>=
@@ -125,19 +143,17 @@ import typerconf
 @
 
 We use the same strategy for the base URL, but here the public service is a
-safe default.
+safe default, which [[kthutils config --settings]] shows.
 <<helper functions>>=
+BASE_URL_SETTING = typerconf.setting(
+  CONFIG_BASE_URL, env="STAYAWHILE_BASE_URL",
+  default=<<the Stay A While base URL>>,
+  help="base URL of Stay A While")
+
+
 def get_base_url():
   """Return the configured Stay A While base URL."""
-  try:
-    return os.environ["STAYAWHILE_BASE_URL"]
-  except KeyError:
-    pass
-
-  try:
-    return typerconf.get(CONFIG_BASE_URL)
-  except KeyError:
-    return StayawhileSession.BASE_URL
+  return BASE_URL_SETTING.get()
 @
 
 The CLI commands all need a session object.
@@ -149,43 +165,60 @@ def get_session():
 @
 
 We can verify the configuration lookups independently of the network layer.
+Each test has a config file and a keyring of its own (the fixtures 
+[[isolated_typerconf]] and [[isolated_keyring]] in [[tests/conftest.py]]), 
+so the lookups run on real files: the variable wins over the config, a key 
+stored by [[kthutils config]] lands in the keyring, not in the file, and one 
+stored in the file by an earlier version is still read.
 <<test functions>>=
 def test_get_api_key_from_environment(monkeypatch):
+  typerconf.set(kthutils.stayawhile.CONFIG_API_KEY, "config-token")
   monkeypatch.setenv("STAYAWHILE_API_KEY", "env-token")
   assert kthutils.stayawhile.get_api_key() == "env-token"
 
 
-def test_get_api_key_from_config(monkeypatch):
-  monkeypatch.delenv("STAYAWHILE_API_KEY", raising=False)
-
-  def fake_get(key):
-    assert key == kthutils.stayawhile.CONFIG_API_KEY
-    return "config-token"
-
-  monkeypatch.setattr(kthutils.stayawhile.typerconf, "get", fake_get)
+def test_get_api_key_from_config(isolated_typerconf, isolated_keyring):
+  result = runner.invoke(
+    kthutils.cli.cli,
+    ["config", kthutils.stayawhile.CONFIG_API_KEY, "-s", "config-token"])
+  assert result.exit_code == 0, result.output
   assert kthutils.stayawhile.get_api_key() == "config-token"
+  assert "config-token" not in isolated_typerconf.read_text()
+  assert (isolated_keyring.get_password(
+    "kthutils", kthutils.stayawhile.CONFIG_API_KEY) == "config-token")
 
 
-def test_get_api_key_requires_configuration(monkeypatch):
-  monkeypatch.delenv("STAYAWHILE_API_KEY", raising=False)
+def test_get_api_key_stored_by_an_earlier_version():
+  typerconf.set(kthutils.stayawhile.CONFIG_API_KEY, "old-token")
+  assert kthutils.stayawhile.get_api_key() == "old-token"
 
-  def fake_get(_):
-    raise KeyError()
 
-  monkeypatch.setattr(kthutils.stayawhile.typerconf, "get", fake_get)
+def test_get_api_key_requires_configuration():
   with pytest.raises(ValueError, match="Stay A While API key"):
     kthutils.stayawhile.get_api_key()
+  assert kthutils.stayawhile.find_api_key() is None
 
 
-def test_get_base_url_defaults(monkeypatch):
-  monkeypatch.delenv("STAYAWHILE_BASE_URL", raising=False)
+def test_an_api_key_that_cannot_be_read_is_a_warning(caplog):
+  result = runner.invoke(
+    kthutils.cli.cli,
+    ["config", kthutils.stayawhile.CONFIG_API_KEY, "-s", "config-token"])
+  assert result.exit_code == 0, result.output
+  keyring.set_keyring(keyring.backends.fail.Keyring())
+  typerconf.WARNED.clear()
+  assert kthutils.stayawhile.find_api_key() is None
+  assert "going on without the API key" in caplog.text
+  assert kthutils.stayawhile.CONFIG_API_KEY in caplog.text
 
-  def fake_get(_):
-    raise KeyError()
 
-  monkeypatch.setattr(kthutils.stayawhile.typerconf, "get", fake_get)
+def test_get_base_url(monkeypatch):
   assert (kthutils.stayawhile.get_base_url()
-          == kthutils.stayawhile.StayawhileSession.BASE_URL)
+          == kthutils.stayawhile.StayawhileSession.BASE_URL
+          == "https://queue.eecs.kth.se")
+  typerconf.set(kthutils.stayawhile.CONFIG_BASE_URL, "https://config.example")
+  assert kthutils.stayawhile.get_base_url() == "https://config.example"
+  monkeypatch.setenv("STAYAWHILE_BASE_URL", "https://env.example")
+  assert kthutils.stayawhile.get_base_url() == "https://env.example"
 @
 
 
@@ -559,16 +592,6 @@ def parse_timestamp(text):
 @
 
 <<test functions>>=
-def test_find_api_key_returns_none_when_not_configured(monkeypatch):
-  monkeypatch.delenv("STAYAWHILE_API_KEY", raising=False)
-
-  def fake_get(_):
-    raise KeyError()
-
-  monkeypatch.setattr(kthutils.stayawhile.typerconf, "get", fake_get)
-  assert kthutils.stayawhile.find_api_key() is None
-
-
 def test_default_session_uses_shared_browser_session(monkeypatch):
   fake_http = FakeHTTPSession()
 
@@ -4917,13 +4940,13 @@ def test_cli_reads_queue_log_with_ugkthid(monkeypatch):
   ]
 
 
-def test_cli_views_current_queue(monkeypatch):
+def test_cli_views_current_queue(monkeypatch, tmp_path):
   fake = FakeStayawhileSession()
   monkeypatch.setattr(kthutils.stayawhile, "get_session", lambda: fake)
 
-  with runner.isolated_filesystem():
-    result = runner.invoke(kthutils.stayawhile.cli,
-                           ["view", "Queue", "--from", "2026-03-01"])
+  monkeypatch.chdir(tmp_path)
+  result = runner.invoke(kthutils.stayawhile.cli,
+                         ["view", "Queue", "--from", "2026-03-01"])
 
   assert result.exit_code == 0
   assert fake.calls == [
@@ -4952,13 +4975,13 @@ def test_cli_views_current_queue(monkeypatch):
   ]
 
 
-def test_cli_views_current_queue_with_ugkthid(monkeypatch):
+def test_cli_views_current_queue_with_ugkthid(monkeypatch, tmp_path):
   fake = FakeStayawhileSession()
   monkeypatch.setattr(kthutils.stayawhile, "get_session", lambda: fake)
 
-  with runner.isolated_filesystem():
-    result = runner.invoke(kthutils.stayawhile.cli,
-                           ["view", "Queue", "--ugkthid"])
+  monkeypatch.chdir(tmp_path)
+  result = runner.invoke(kthutils.stayawhile.cli,
+                         ["view", "Queue", "--ugkthid"])
 
   assert result.exit_code == 0
   assert parse_csv_output(result.stdout) == [
