@@ -1433,6 +1433,7 @@ files = [
 
 [package.dependencies]
 filelock = ">=3.12"
+keyring = {version = ">=24.2", optional = true, markers = "extra == \"keyring\""}
 platformdirs = ">=4.9.6,<5.0.0"
 typer = ">=0.25.1"
 
@@ -1659,4 +1660,4 @@ type = ["pytest-mypy"]
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.10,<4.0"
-content-hash = "d8b87cff05bbfc7d02317c0d2cb6d59023c5365089a8d054943f6df3ae7ab935"
+content-hash = "7235834aa2cdc0c7ad1652a52b0a89524ab4b48dfbe3c2a8bb0a7ae0d04bbf50"
