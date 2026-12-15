@@ -1,6 +1,7 @@
 __pycache__/
 ug.py
 ug.tex
+__init__.py
 cli.py
 cli.tex
 credentials.py

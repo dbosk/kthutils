@@ -66,13 +66,10 @@ config = kthutils.forms.typerconf
 The tests must neither see the developer's configuration nor write to it,
 and each test must start from an empty one, so that no test passes only
 because an earlier one added a form.
-Replacing [[typerconf.dirs]] by temporary directories, as we once did here,
-is not enough: [[typerconf]] binds the path of its configuration file as a
-default argument when it is imported, so the tests kept reading and writing
-the real file.
-The autouse fixture [[isolated_typerconf]] in [[tests/conftest.py]] instead
-points that bound path, and [[typerconf.dirs]], to a fresh temporary
-directory for every test.
+The autouse fixture [[isolated_typerconf]] in [[tests/conftest.py]] gives
+every test a config file of its own, through [[TYPERCONF_FILE]], which
+[[typerconf]] reads at each use, and a fresh [[typerconf.dirs]] for the
+state of [[next]] below.
 The real [[typerconf]] code still runs, only on a file of its own.
 
 We also want to use Typer's runner to test running the commands, not just the 
@@ -130,10 +127,19 @@ form_name_arg = typer.Argument(help="Name of the form",
 form_url_arg = typer.Argument(help="URL to the form. This can be any public "
                                    "URL that results in a CSV file. But it "
                                    "automatically logs in for KTH Forms.")
+@
+
+The forms are a family of settings in [[typerconf]]'s terms: every name
+below [[forms.added_forms]] is a member, a form's URL.
+Declaring the family lets [[kthutils config --settings]] list the forms the
+config holds, and lets us list them ([[get_added_forms]] below) without
+reading the config ourselves.
 <<imports>>=
 import typerconf
 <<constants>>=
 CONFIG_ADDED_FORMS = "forms.added_forms"
+ADDED_FORMS = typerconf.setting_family(
+  CONFIG_ADDED_FORMS, help="URL of a form, by the form's name")
 <<add the form>>=
 typerconf.set(f"{CONFIG_ADDED_FORMS}.{name}", url)
 @
@@ -172,19 +178,24 @@ def test_add_form_with_period():
 We want to list all the forms we've added.
 This is useful for autocompletion if we add a parameter for filtering based on 
 prefix.
+The family's members are those the config holds, and none when it holds
+no form.
+The first version read the object under [[forms.added_forms]] itself, which
+raised [[KeyError]] when no form had been added, so that completing a
+form's name failed before the first [[kthutils forms add]].
 <<API for KTH Forms>>=
 def get_added_forms(prefix: str = "") -> List[str]:
   """
   Returns a list of all the forms added to the configuration that are prefixed 
   by `prefix`. Default prefix is an empty string, which returns all forms.
   """
-  forms = typerconf.get(CONFIG_ADDED_FORMS).keys()
-  return list(filter(lambda x: x.startswith(prefix), forms))
+  return [form for form in ADDED_FORMS.members() if form.startswith(prefix)]
 @
 
-We want to test this as well.
+We want to test this as well, also before any form is added.
 <<test functions>>=
 def test_get_added_forms():
+  assert kthutils.forms.get_added_forms() == []
   config.set(f"{added_forms}.restlabb", "https://...")
   assert "restlabb" in kthutils.forms.get_added_forms()
   assert "restlabb" in kthutils.forms.get_added_forms("rest")
@@ -781,7 +792,7 @@ This leaves us with the following regex suggestions:
 \item [[s/.*[Gg]ranskning.*/granskning/]]
 \end{itemize}
 
-\subsection{Solution overview}
+\subsection{Solution overview}\label{RewriterSolution}
 
 We can use Python's named format substitutions and the [[re]] module as a base 
 for the solution.
@@ -821,9 +832,19 @@ LABWEEK_REWRITER=forms.rewriter.labweek${LABWEEK_YEAR}
 The first line clears the entire restlabb configuration, we do this in case we 
 re-run these lines when we've updated the config, but we still want it to be on 
 the same year.
+[[-u]] removes the rewriter with everything below it.
+The first version wrote [[-s ""]], which removed it up to typerconf~2; 
+typerconf~3 stores the empty string instead, and the settings below it then 
+cannot be set, so a copy of the script from before kthutils used 
+typerconf~3 must be changed to [[-u]].
+On the first run there is nothing to remove, which [[-u]] reports as an 
+error.
+We discard that run's error output and status, which hides any other error 
+of it too, a config that cannot be read say; the next line reads the same 
+config and reports that.
 <<[[restlabbsetup.sh]]>>=
 <<restlabb constants>>
-kthutils config ${RESTLABB_REWRITER} -s ""
+kthutils config ${RESTLABB_REWRITER} -u 2>/dev/null || true
 @
 
 We then want to have the overall format string.
@@ -1241,7 +1262,7 @@ from a column (see the [[value]] substitution in \cref{RewriteRow}).
 We clear any previous configuration first, in case we re-run these lines after
 an update.
 <<[[restlabbsetup.sh]]>>=
-kthutils config ${LABWEEK_REWRITER} -s ""
+kthutils config ${LABWEEK_REWRITER} -u 2>/dev/null || true
 kthutils config ${LABWEEK_REWRITER}.format_string -s "$(cat <<'_EOF'
 <<rewriter format string body>>
 _EOF
@@ -1422,6 +1443,8 @@ rewriter_arg = typer.Argument(help="Name of the rewriter",
 
 We also need a function to list all the added rewriters to handle the 
 autocompletion.
+No rewriter added means none to complete, not an error, so a config without 
+[[forms.rewriter]] gives an empty list.
 <<API for KTH Forms>>=
 def get_added_rewriters(prefix: str = "") -> List[str]:
   """
@@ -1429,13 +1452,18 @@ def get_added_rewriters(prefix: str = "") -> List[str]:
   prefixed by `prefix`. Default prefix is an empty string, which returns all 
   rewriters.
   """
-  rewriters = typerconf.get(CONFIG_REWRITERS).keys()
+  try:
+    rewriters = typerconf.get(CONFIG_REWRITERS).keys()
+  except KeyError:
+    return []
   return list(filter(lambda x: x.startswith(prefix), rewriters))
 @
 
-We want to test the [[get_added_rewriters]] function.
+We want to test the [[get_added_rewriters]] function, also before any 
+rewriter is added.
 <<test functions>>=
 def test_get_added_rewriters():
+  assert kthutils.forms.get_added_rewriters() == []
   rewriter_config = kthutils.forms.CONFIG_REWRITERS
   config.set(f"{rewriter_config}.test_rewriter", {"format_string": "test"})
   config.set(f"{rewriter_config}.restlabb", {"format_string": "test2"})

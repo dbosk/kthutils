@@ -8,14 +8,19 @@ pyproject.toml blocks the network for replay (`addopts`).
 The project adds two kinds of fixtures at the end of the file:
 
     isolation             the session (from the import of this file on) and
-                          every test get their own typerconf configuration,
-                          and tests see no STAYAWHILE_*/ONEDRIVE_* variables,
-                          so the developer's own setup can neither change a
-                          result nor be written to; code that reads the
-                          configuration at import (`kthutils config`) shares
-                          the session's file
+                          every test get their own typerconf configuration
+                          (TYPERCONF_FILE) and keyring, and tests see no
+                          STAYAWHILE_*/ONEDRIVE_*/KTH_* variables, so the
+                          developer's own setup can neither change a result
+                          nor be written to; code that reads the
+                          configuration during collection shares the
+                          session's file, and finds no keyring; ladok3's own
+                          config and LADOK_* variables are not isolated,
+                          since the sessions log in with them
     KTH sessions          `kth_session` builds a module's session from the
-                          stored KTH credentials, or skips the test
+                          stored KTH credentials, or skips the test; under
+                          --live, ladok3's credentials are read once from
+                          the developer's keyring for all of them
 
 Modes:
 
@@ -88,6 +93,7 @@ def pytest_configure(config):
         config.addinivalue_line("markers", line)
     config._recorded_dirs = set()
     if config.getoption("--live"):
+        use_the_developers_ladok3_credentials()
         # Set the options themselves, not only the fixtures: the network
         # block of pytest-recording reads the options, and live tests
         # without a cassette must reach the service too.
@@ -256,62 +262,102 @@ import atexit  # noqa: E402
 import tempfile  # noqa: E402
 import types  # noqa: E402
 
+import keyring  # noqa: E402
+import keyring.backends.fail  # noqa: E402
+import keyrings.alt.file  # noqa: E402
 import typerconf  # noqa: E402
+
+import kthutils  # noqa: E402,F401  (names the application: set_app_name)
 
 # Variables through which the developer's own setup reaches the code under
 # test.  A test that needs one sets it with monkeypatch.setenv.
 SERVICE_ENVIRONMENT = ("STAYAWHILE_API_KEY", "STAYAWHILE_BASE_URL",
-                       "ONEDRIVE_BASE_URL")
+                       "ONEDRIVE_BASE_URL", "KTH_LOGIN", "KTH_PASSWD")
+NO_KEYRING = "keyring.backends.fail.Keyring"
 
 
-def point_typerconf_at(directory):
-    """Make typerconf read and write directory/config.json from now on.
+def typerconf_paths(directory):
+    """Return the config file and the stand-in for typerconf.dirs of a
+    configuration of its own in `directory`.
 
-    typerconf binds its file, ~/.config/<program>/config.json, as the
-    default argument of read_config and write_config when it is imported.
-    Replacing typerconf.dirs afterwards therefore changes nothing, and
-    tests used to read and write ~/.config/pytest/config.json.  We replace
-    the bound defaults instead, so the real typerconf code runs on a file
-    of our choosing.  Returns the previous defaults and dirs.
+    typerconf 3 resolves its file at each read: TYPERCONF_FILE wins over
+    ~/.config/kthutils/config.json.  kthutils keeps other state in
+    typerconf.dirs.user_data_dir (kthutils forms next), so the stand-in
+    gives that a directory of its own too, and keeps the application's
+    name, which names the keyring's service.
     """
     directory = Path(directory)
     config_dir = directory / "typerconf-config"
     data_dir = directory / "typerconf-data"
     config_dir.mkdir(parents=True, exist_ok=True)
     data_dir.mkdir(parents=True, exist_ok=True)
-    conf_file = str(config_dir / "config.json")
-    previous = [(method, method.__defaults__)
-                for method in (typerconf.Config.read_config,
-                               typerconf.Config.write_config)]
-    previous_dirs = typerconf.dirs
-    for method, defaults in previous:
-        _, *other_defaults = defaults
-        method.__defaults__ = (conf_file, *other_defaults)
-    typerconf.dirs = types.SimpleNamespace(
+    dirs = types.SimpleNamespace(
+        appname=typerconf.dirs.appname,
         user_config_dir=str(config_dir),
         user_data_dir=str(data_dir),
         user_cache_dir=str(directory / "typerconf-cache"),
         user_log_dir=str(directory / "typerconf-log"))
-    return previous, previous_dirs, Path(conf_file)
+    return config_dir / "config.json", dirs
 
 
 # Some code reads the configuration when it is imported, before any fixture
-# can run: `kthutils config` (kthutils.cli) loads the file during collection
-# and writes back to it.  So the whole session first gets a directory of its
-# own, now, before the test modules are imported.
+# can run.  So the whole session first gets a configuration of its own, and
+# no keyring at all, now, before the test modules are imported.  The
+# developer's keyring is kept aside for one use: a live run reads ladok3's
+# credentials from it (use_the_developers_ladok3_credentials, below).
+DEVELOPERS_KEYRING = keyring.get_keyring()
 SESSION_TYPERCONF_DIR = Path(tempfile.mkdtemp(prefix="kthutils-tests-"))
 atexit.register(shutil.rmtree, SESSION_TYPERCONF_DIR, ignore_errors=True)
-point_typerconf_at(SESSION_TYPERCONF_DIR)
+SESSION_CONF_FILE, typerconf.dirs = typerconf_paths(SESSION_TYPERCONF_DIR)
+os.environ["TYPERCONF_FILE"] = str(SESSION_CONF_FILE)
+os.environ["PYTHON_KEYRING_BACKEND"] = NO_KEYRING
+keyring.set_keyring(keyring.backends.fail.Keyring())
+
+
+def use_the_developers_ladok3_credentials():
+    """Under --live, give every KTH session the credentials ladok3 keeps.
+
+    The sessions call `ladok3.cli.load_credentials`, which may read the
+    system's keyring, and no test has that keyring: the module-scoped
+    session fixtures see the session's none, a test body its own empty
+    one.  So a live run reads the credentials once, here, with the
+    developer's keyring in place for that one call, and every later call
+    returns them.  Without credentials nothing changes, and the tests that
+    need a KTH session skip (`kth_session`)."""
+    import ladok3.cli
+
+    keyring.set_keyring(DEVELOPERS_KEYRING)
+    try:
+        credentials = ladok3.cli.load_credentials()
+    except Exception:
+        return
+    finally:
+        keyring.set_keyring(keyring.backends.fail.Keyring())
+    ladok3.cli.load_credentials = lambda *args, **kwargs: credentials
 
 
 @pytest.fixture(autouse=True)
-def isolated_typerconf(tmp_path):
+def isolated_typerconf(tmp_path, monkeypatch):
     """Give each test an empty typerconf configuration of its own."""
-    previous, previous_dirs, conf_file = point_typerconf_at(tmp_path)
+    conf_file, dirs = typerconf_paths(tmp_path)
+    monkeypatch.setenv("TYPERCONF_FILE", str(conf_file))
+    monkeypatch.setattr(typerconf, "dirs", dirs)
     yield conf_file
-    for method, defaults in previous:
-        method.__defaults__ = defaults
-    typerconf.dirs = previous_dirs
+
+
+@pytest.fixture(autouse=True)
+def isolated_keyring(tmp_path, monkeypatch):
+    """Give each test a keyring of its own, a plain file in `tmp_path`.
+
+    A child process gets none (PYTHON_KEYRING_BACKEND), so that nothing a
+    test starts reaches the developer's keyring."""
+    backend = keyrings.alt.file.PlaintextKeyring()
+    backend.file_path = str(tmp_path / "keyring.cfg")
+    previous = keyring.get_keyring()
+    keyring.set_keyring(backend)
+    monkeypatch.setenv("PYTHON_KEYRING_BACKEND", NO_KEYRING)
+    yield backend
+    keyring.set_keyring(previous)
 
 
 @pytest.fixture(autouse=True)

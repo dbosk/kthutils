@@ -35,8 +35,15 @@ We want to test that the main CLI command works and shows help.
 <<[[test_cli.py]]>>=
 import logging
 import pytest
+import subprocess
+import sys
+import keyring
+import keyring.backends.fail
+import ladok3.cli
 import typer.testing
+import typerconf
 import kthutils.cli
+import kthutils.credentials
 
 runner = typer.testing.CliRunner()
 
@@ -287,17 +294,48 @@ file.
 Another option is to pass the credentials as an option to the program.
 Yet another is to use environment variables, [[KTH_LOGIN]] and [[KTH_PASSWD]].
 
-We'll go for a combination of the first and last: if there are no environment 
-variables set ([[KTH_LOGIN]] and [[KTH_PASSWD]]), then we check the config 
-file.
+We'll go for a combination of the first and last, after the credentials that 
+[[ladok3]] keeps: the username and the password each come from their 
+environment variable, if it is set, and otherwise from the config 
+(\cref{CredentialSettings}).
 
 We will have to read the username and password in the modules containing the 
 commands.
 But we want to add the [[config]] subcommand from [[typerconf]] here.
+The command knows the settings that the imported modules declare 
+([[typerconf.setting]]), so that [[kthutils config --settings]] lists them, 
+with their values and where they come from, and completes their names.
+The modules with commands are imported above; the credentials are read only 
+by the commands that log in, so we import them here for the command, which 
+then does not depend on which of those modules happen to import them.
+The command is not strict: the rewriters of the forms are nested objects 
+that the user writes path by path (\cref{RewriterSolution}), which no setting 
+declares.
 <<imports>>=
 import typerconf as config
+import kthutils.credentials
 <<get username and password>>=
 config.add_config_cmd(cli)
+@
+
+[[typerconf]] names the config file, and the service under which the keyring 
+keeps the secrets, after the application.
+By default the application is the program that runs, the name of 
+[[sys.argv[0]]], which is [[kthutils]] for the installed command but not for 
+[[python -m kthutils.cli]] or a script that imports [[kthutils]]: those would 
+read another config, and keep a password where [[kthutils]] does not look.
+So the package names itself, in its [[__init__.py]], which Python runs before 
+any of its modules, so before any setting is read.
+The name holds for the whole process: a program that imports [[kthutils]] 
+and keeps a config of its own with [[typerconf]] shares the config and the 
+keyring's service of [[kthutils]], unless it names itself after the import, 
+and then [[kthutils]] reads the program's.
+<<[[__init__.py]]>>=
+"""Various tools for automation at KTH."""
+
+import typerconf
+
+typerconf.set_app_name("kthutils")
 @
 
 We want to test that the config subcommand is registered.
@@ -309,19 +347,49 @@ def test_config_command():
   assert "config" in result.stdout
 @
 
+The application is named [[kthutils]] whatever program imports it, here 
+[[pytest]]; the tests' own config file ([[isolated_typerconf]] in 
+[[tests/conftest.py]]) is given by [[TYPERCONF_FILE]], which wins over the 
+name.
+<<test functions>>=
+def test_the_application_is_kthutils():
+  assert typerconf.keyring_service() == "kthutils"
+@
+
+The command lists the settings of every module, the credentials included, 
+in a process that imports only [[kthutils.cli]], as the installed command 
+does.
+The tests' own process cannot show that, since the tests import the 
+credentials module themselves, so the test starts a new one.
+It inherits the test's config file and no keyring 
+([[tests/conftest.py]]).
+<<test functions>>=
+def test_a_fresh_command_lists_every_setting():
+  result = subprocess.run(
+    [sys.executable, "-c", "import kthutils.cli; kthutils.cli.cli()",
+     "config", "--settings"],
+    capture_output=True, text=True, timeout=60)
+  assert result.returncode == 0, result.stderr
+  for name in ("credentials.username", "credentials.password",
+               "stayawhile.api_key", "stayawhile.base_url",
+               "onedrive.base_url", "forms.added_forms.<...>"):
+    assert name in result.stdout, name
+@
+
 Now each subcommand can check for the username and password in the config or in 
 the environment.
 For simplicity, they can use the following function.
 <<[[credentials.py]]>>=
 <<credential imports>>
 
+<<credential settings>>
+
 def get_credentials():
   """
   Returns tuple (username, password).
   """
   <<try to get credentials from ladok3>>
-  <<try get credentials from environment>>
-  <<try get credentials from config>>
+  <<try get credentials from the environment or the config>>
   <<otherwise instruct user how to supply credentials>>
 @
 
@@ -350,35 +418,48 @@ except:
 import ladok3.cli
 @
 
-\subsection{Credentials from environment}
+\subsection{Credentials from the environment or the config}
+\label{CredentialSettings}
 
-We try to read the credentials from the environment variables, if we succeed, 
-we return them.
-<<try get credentials from environment>>=
+The username and the password are two settings of [[typerconf]].
+Each is read from its environment variable, [[KTH_LOGIN]] and 
+[[KTH_PASSWD]], if it is set, and otherwise from the config.
+The password is a secret: [[kthutils config credentials.password -s]] keeps 
+it in the system's keyring, and the config holds only a mark that points 
+there, so that the config can be shown and copied without it.
+A password stored in the config by an earlier version is still read; 
+[[kthutils config --settings]] says that setting it again moves it to the 
+keyring.
+
+The first version took the credentials from the environment only if both 
+variables were set, and otherwise both from the config.
+Each setting now has its own source, so that a username in [[KTH_LOGIN]] 
+goes with a password in the keyring.
+<<credential settings>>=
+USERNAME = config.setting(
+  "credentials.username", env="KTH_LOGIN",
+  help="username for KTH's systems, e.g. for UG and OneDrive")
+PASSWORD = config.setting(
+  "credentials.password", env="KTH_PASSWD", secret=True,
+  help="password for KTH's systems; kept in the system's keyring")
+<<try get credentials from the environment or the config>>=
 try:
-  username = os.environ["KTH_LOGIN"]
-  password = os.environ["KTH_PASSWD"]
+  username = USERNAME.get()
+  password = PASSWORD.get()
+except config.SettingError as err:
+  logging.error(f"Couldn't load credentials: {err}")
+  sys.exit(1)
+if username and password:
   return username, password
-except KeyError:
-  pass
-<<credential imports>>=
-import os
-@
-
-\subsection{Credentials from config}
-
-If we couldn't find any credentials in the environment variables, then we 
-should try the config.
-<<try get credentials from config>>=
-try:
-  username = config.get("credentials.username")
-  password = config.get("credentials.password")
-  return username, password
-except KeyError:
-  pass
 <<credential imports>>=
 import typerconf as config
 @
+
+A password in a keyring that cannot be read, a locked one or one without 
+its D-Bus session over SSH, and a config that cannot be read are errors of 
+their own: [[get]] raises [[SettingError]], naming the setting and why.
+We end with that, as below, rather than with a traceback, and rather than 
+with the instructions below, which would tell the user to set what is set.
 
 \subsection{Instruct user about credentials}
 
@@ -390,8 +471,70 @@ logging.error("Couldn't load credentials: "
               "KTH_LOGIN and KTH_PASSWD. "
               "Or set them in the config: "
               "kthutils config credentials.username --set <the username>; "
-              "kthutils config credentials.password --set <the password>")
+              "kthutils config credentials.password --set <the password>, "
+              "which keeps the password in the system's keyring")
 sys.exit(1)
 <<credential imports>>=
 import logging
 import sys
+@
+
+Let's verify the order, that a username alone is not enough, and where the 
+password goes, on the test's own config file and keyring 
+([[isolated_typerconf]] and [[isolated_keyring]] in [[tests/conftest.py]]).
+The credentials of [[ladok3]] come first, but [[ladok3]] reads them from its 
+own config and the system's keyring, which a test must not see, so the test 
+replaces [[load_credentials]] with one that finds none.
+<<test functions>>=
+def test_credentials_from_the_environment_or_the_config(
+    monkeypatch, isolated_typerconf, isolated_keyring):
+  def no_ladok3_credentials():
+    raise RuntimeError("no ladok3 credentials in this test")
+  monkeypatch.setattr(ladok3.cli, "load_credentials", no_ladok3_credentials)
+  with pytest.raises(SystemExit):
+    kthutils.credentials.get_credentials()
+  monkeypatch.setenv("KTH_LOGIN", "env-user")
+  with pytest.raises(SystemExit):
+    kthutils.credentials.get_credentials()
+  monkeypatch.delenv("KTH_LOGIN")
+  for name, value in (("credentials.username", "config-user"),
+                      ("credentials.password", "config-password")):
+    result = runner.invoke(kthutils.cli.cli, ["config", name, "-s", value])
+    assert result.exit_code == 0, result.output
+  assert (kthutils.credentials.get_credentials()
+          == ("config-user", "config-password"))
+  assert "config-password" not in isolated_typerconf.read_text()
+  assert (isolated_keyring.get_password("kthutils", "credentials.password")
+          == "config-password")
+  monkeypatch.setenv("KTH_LOGIN", "env-user")
+  assert (kthutils.credentials.get_credentials()
+          == ("env-user", "config-password"))
+  monkeypatch.setenv("KTH_PASSWD", "env-password")
+  assert (kthutils.credentials.get_credentials()
+          == ("env-user", "env-password"))
+  result = runner.invoke(kthutils.cli.cli, ["config", "--settings"])
+  assert "credentials.username = env-user (from KTH_LOGIN)" in result.output
+  assert "env-password" not in result.output
+  assert "config-password" not in result.output
+@
+
+A keyring that cannot be read ends the program with the reason, not a 
+traceback.
+The test stores the password in its own keyring and then replaces that by 
+one that fails, as a locked keyring does.
+<<test functions>>=
+def test_credentials_in_a_keyring_that_cannot_be_read(
+    monkeypatch, caplog, isolated_keyring):
+  monkeypatch.setattr(ladok3.cli, "load_credentials",
+                      lambda: (None, {}))
+  for name, value in (("credentials.username", "config-user"),
+                      ("credentials.password", "config-password")):
+    result = runner.invoke(kthutils.cli.cli, ["config", name, "-s", value])
+    assert result.exit_code == 0, result.output
+  keyring.set_keyring(keyring.backends.fail.Keyring())
+  with pytest.raises(SystemExit) as exit_info:
+    kthutils.credentials.get_credentials()
+  assert exit_info.value.code == 1
+  assert "Couldn't load credentials: credentials.password" in caplog.text
+  assert "Supply credentials" not in caplog.text
+@
