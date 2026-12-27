@@ -385,6 +385,7 @@ import weblogin.kth
 <<imports>>=
 import csv
 import datetime
+from zoneinfo import ZoneInfo
 from rich.console import Console
 from rich.table import Table
 @
@@ -1604,10 +1605,13 @@ A day on which every booking was cancelled does not occur in the input and
 is therefore not cleared; that case needs an explicit [[bookings clear]].
 The days are Stockholm days because that is how the clear endpoint
 interprets its [[from]] and [[until]] dates.
-Like [[parse_local_time]], we let [[tz]] default to the machine's zone.
+Canvas times are read in the user's local zone, but once we have an
+instant, the server's calendar determines which day to clear.
 <<helper functions>>=
 def booking_dates(bookings, tz=None):
-  """Return the sorted local dates (`YYYY-MM-DD`) of the `bookings`."""
+  """Return sorted booking dates (`YYYY-MM-DD`) in `tz`, defaulting to Stockholm."""
+  if tz is None:
+    tz = ZoneInfo("Europe/Stockholm")
   dates = set()
   for booking in bookings:
     slot_time = parse_timestamp(booking.get("slot_time"))
@@ -3298,8 +3302,8 @@ entry_type_opt = typer.Option(
     help=("Entry type for bookings that do not set one, help or present. "
           "The server defaults to present."))
 replace_opt = typer.Option(
-    help=("First clear the queue's bookings on every day that occurs in "
-          "the input, so that those days match the input exactly."))
+    help=("First clear the queue's bookings on each Stockholm calendar "
+          "day represented in the input."))
 @
 
 The commands that expose queue participants should hide [[ugkthid]] by
@@ -4392,6 +4396,9 @@ def test_cli_upserts_canvaslms_bookings_from_stdin(monkeypatch):
 
 With [[--replace]], each day in the input must be cleared once, and before
 the upload, otherwise the clearing would remove the new bookings too.
+When the clocks go back on 25 October 2026, the Stockholm day lasts 25
+hours.  The two UTC timestamps in the second test are 24 hours apart,
+yet fall at 00:30 and 23:30 on that same day in Stockholm.
 <<test functions>>=
 def test_cli_replace_clears_each_day_before_upload(monkeypatch):
   fake = FakeStayawhileSession()
@@ -4413,6 +4420,26 @@ def test_cli_replace_clears_each_day_before_upload(monkeypatch):
     "help", "help"
   ]
   assert len(fake.calls) == 3
+
+
+def test_cli_replace_clears_one_stockholm_day_across_dst(monkeypatch):
+  fake = FakeStayawhileSession()
+  monkeypatch.setattr(kthutils.stayawhile, "get_session", lambda: fake)
+  bookings = [
+    {"ugkthid": "a", "slot_time": "2026-10-24T22:30:00Z"},
+    {"ugkthid": "b", "slot_time": "2026-10-25T22:30:00Z"},
+  ]
+
+  result = runner.invoke(
+      kthutils.stayawhile.cli,
+      ["bookings", "upsert", "Queue", "-", "--replace"],
+      input=json.dumps(bookings))
+
+  assert result.exit_code == 0
+  assert fake.calls == [
+    ("clear_bookings", "Queue", "2026-10-25", "2026-10-25"),
+    ("upsert_bookings", "Queue", bookings),
+  ]
 
 
 def test_cli_replace_clears_nothing_on_bad_input(monkeypatch):
