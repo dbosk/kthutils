@@ -2,8 +2,6 @@
 all: kthutils.pdf
 
 LATEXFLAGS+=	-shell-escape
-TEX_PYTHONTEX=	yes
-PYTHONTEXFLAGS=	--interpreter "python:poetry run python3"
 
 kthutils.pdf: preamble.tex abstract.tex ../LICENSE
 

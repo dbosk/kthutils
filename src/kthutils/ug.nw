@@ -174,18 +174,16 @@ def test_list_editable_groups(ug):
   assert nonempty_list and all_identified
 @
 
-Each JSON object in the resulting list has the following format.
-\begin{pycode}
-import json
-import kthutils.ug
-
-ug = kthutils.ug.UGsession()
-groups = ug.find_group_by_name("edu.courses.DD.DD1317.20222.1.courseresponsible")
-
-print(r"\begin{minted}{json}")
-print(json.dumps(list(groups)[0], indent=2))
-print(r"\end{minted}")
-\end{pycode}
+We'll follow one fictional group and its member through the examples so
+that building the manual never needs access to a real course group.
+Here are the fields we use from one entry in the list.
+\begin{minted}{json}
+{
+  "name": "example.course.assistants",
+  "kthid": "group-id",
+  "description": {"en": "Course assistants"}
+}
+\end{minted}
 
 Now, let's add the CLI command function.
 We want to print the name and, if it exists, the description for the group; we 
@@ -292,14 +290,18 @@ def find_user_by_username(self, username):
   return response.json()
 @
 
-The resulting JSON object has the following format.
-\begin{pycode}
-user = ug.find_user_by_username("dbosk")
-
-print(r"\begin{minted}{json}")
-print(json.dumps(user, indent=2))
-print(r"\end{minted}")
-\end{pycode}
+Looking up [[exampleuser]] would give us a list with one entry.
+We've kept just the fields that identify the user and link them to our
+example group.
+\begin{minted}{json}
+[
+  {
+    "username": "exampleuser",
+    "kthid": "user-id",
+    "memberOf": ["group-id"]
+  }
+]
+\end{minted}
 
 We test this method with the caller's own username, taken from the stored
 credentials, so that the test holds no one's name and works for any
@@ -468,17 +470,19 @@ def list_group_members(self, group_kthid):
   return response.json()
 @
 
-The resulting list of JSON objects has the following format.
-\begin{pycode}
-group = list(
-    ug.find_group_by_name("edu.courses.DD.DD1317.20222.1.courseresponsible")
-  )[0]
-members = ug.list_group_members(group["kthid"])
-
-print(r"\begin{minted}{json}")
-print(json.dumps(list(members), indent=2))
-print(r"\end{minted}")
-\end{pycode}
+If we pass [[group-id]], we get our example user back.
+Here are the fields that the CLI prints for each member.
+\begin{minted}{json}
+[
+  {
+    "username": "exampleuser",
+    "kthid": "user-id",
+    "givenName": "Example",
+    "surname": "User",
+    "title": {"en": ["Teaching assistant"]}
+  }
+]
+\end{minted}
 
 Now, let's add the CLI command function.
 The human readable name is better to use here than the KTH ID used by 

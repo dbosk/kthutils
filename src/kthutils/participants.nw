@@ -73,14 +73,6 @@ def ps(kth_session):
 <<test functions>>
 @
 
-\begin{pycode}
-import json
-from kthutils.participants import *
-
-ps = kthutils.participants.ParticipantsSession()
-\end{pycode}
-
-
 \section{The CLI}
 
 We will use Typer to construct the CLI.
@@ -182,22 +174,9 @@ import cachetools as ct
 import functools as ft
 @
 
-The data we get looks like this.
-We get a JSON object that has the following keys:
-\begin{pycode}
-try:
-  data = ps.get_all_data("DD1310", "HT2023")
-  print(r"\begin{minted}{json}")
-  print(json.dumps(list(data.keys()), indent=2))
-  print(r"\end{minted}")
-except Exception as err:
-  print(r"\begin{minted}{text}")
-  print(err.response.url)
-  print(err.response)
-  print(r"\end{minted}")
-\end{pycode}
-
-To detect if the format of the returned data changes, we can add a test for it.
+The following live test lists the top-level keys we expect in the JSON
+object.  This lets us check the format without querying a course round
+when we build the manual.
 Besides the keys, we check that the reported total agrees with the list of
 participants, which holds on live data whatever the round contains.
 The data are real students' records, so the assertions compare sets of key
@@ -219,35 +198,26 @@ def test_get_all_data(ps):
 
 \section{The data format}\label{DataFormat}
 
-Now let's have a look at what's in these.
-We now look at the return value of
-\begin{minted}{python}
-ps.get_all_data("DD1310", "HT2023")
+For the CSV output below we only need the [[participants]] list from
+[[get_all_data]].  Here's an abbreviated response for a fictional
+course round with one participant.
+\begin{minted}{json}
+{
+  "totalNumberOfParticipants": 1,
+  "participants": [
+    {
+      "courseRound": "1",
+      "courseRoundsCode": "example-round",
+      "personnumer": "example-id",
+      "firstName": "Example",
+      "lastName": "Student",
+      "email": "student@example.invalid",
+      "programCode": "EXAMPLE",
+      "funkaCode": []
+    }
+  ]
+}
 \end{minted}
-That call returns a JSON object that looks like the following (we've cleaned up 
-the data, otherwise it would yield around 1000 pages of output):
-\begin{pycode}
-def clean_data(data):
-  if isinstance(data, list):
-    try:
-      return [clean_data(data[0])]
-    except IndexError:
-      return []
-  elif isinstance(data, dict):
-    for key, value in data.items():
-      if key == "funkaCountersCombinations":
-        data[key] = {"funka code combinations": {"some uid": str(int)}}
-      else:
-        data[key] = clean_data(value)
-    return data
-
-  return str(type(data))
-
-data = clean_data(data)
-print(r"\begin{minted}{json}")
-print(json.dumps(data, indent=2))
-print(r"\end{minted}")
-\end{pycode}
 
 
 \section{Listing course participants}
